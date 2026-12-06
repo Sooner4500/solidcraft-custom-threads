@@ -2,8 +2,8 @@
 
 **Custom Threads** is a SolidCraft plugin for smooth, exact B-rep 3D-printable threads with built-in clearances, live parameters, and collapsed timeline folders. It features **three creation modes**—**Preset Thread** for everyday and standard sizes (garden hoses, soda bottles, mason jars, metric/UNC, and more), **Custom Thread** for any diameter and pitch with easy FDM **Tight / Regular / Wide** print adjustments, and **Advanced Thread** for full control over flank angles, crest/root flats, fillets, and exact clearances—plus **Edit Thread** for live in-place updates. Pick any cylindrical shaft or hole to thread existing parts directly, or leave the face blank to generate a standalone **Bolt + Nut** pair.
 
-> **Download:** [**Download `custom-threads.zip` (v0.3.0)**](https://github.com/Sooner4500/solidcraft-custom-threads/raw/main/releases/custom-threads.zip) — or browse all archives in [`releases/`](releases).  
-> **Install in SolidCraft (`0.44.1+`):** Open **File ▸ Plugins… → Install plugin…**, select the `.zip` file (do not unzip it), and confirm permissions. The 4 tools appear directly on the **Model** tab under **Plugins**.
+> **Download:** [**Download `custom-threads.zip` (v0.4.0, SolidCraft `0.57.0+`)**](https://github.com/Sooner4500/solidcraft-custom-threads/raw/main/releases/custom-threads.zip) — using SolidCraft `0.44.1–0.56.x`? Grab [`custom-threads-v0.3.0.zip`](https://github.com/Sooner4500/solidcraft-custom-threads/raw/main/releases/custom-threads-v0.3.0.zip) from [`releases/`](releases).  
+> **Install in SolidCraft (`0.57.0+`):** Open **File ▸ Plugins… → Install plugin…**, select the `.zip` file (do not unzip it), and confirm permissions. A single **Threads** dropdown button appears on the **Model** tab under **Plugins** with all 4 tools.
 
 <p align="center">
   <img src="docs/images/printed-test-parts.jpg" alt="3D-printed bolt, nut, and threaded plate test parts generated with Custom Threads in SolidCraft" width="420" />
@@ -56,27 +56,27 @@
 
 ---
 
-## Installation (SolidCraft `0.44.1`+)
+## Installation (SolidCraft `0.57.0`+)
 
-1. Download [**`custom-threads.zip`**](https://github.com/Sooner4500/solidcraft-custom-threads/raw/main/releases/custom-threads.zip) (or pick a versioned archive from [`releases/`](releases) / [GitHub Releases](https://github.com/Sooner4500/solidcraft-custom-threads/releases/latest) — no Rust toolchain required).
+1. Download [**`custom-threads.zip`**](https://github.com/Sooner4500/solidcraft-custom-threads/raw/main/releases/custom-threads.zip) (for `0.44.1–0.56.x`, use [`custom-threads-v0.3.0.zip`](releases/custom-threads-v0.3.0.zip) — no Rust toolchain required).
 2. In SolidCraft, open **File ▸ Plugins… → Install plugin…** and select `custom-threads.zip`.
-3. Review permissions (`commands@0.1`, `files: []`, `net: false`, `clock: false` — zero external/network permissions) and confirm.
-4. All four commands appear directly as icon buttons inside the **Model** tab's **Plugins** group (and its dropdown menu, plus SolidCraft `0.45+` AI/MCP plugin tools):
-   - **Preset Thread** (`preset-thread`) — Pick from **35 built-in presets** (Garden Hose, Soda Bottles, Mason Jars, Tire Valves, Camera Tripods/Filters, Metric M5–M24, US UNC, Pipes, IBC S60×6, Cable Glands, plus `Auto-match face`) with optional 3D-print Fit & Nozzle adjustments.
-   - **Custom Thread** (`custom-thread`) — Arbitrary diameter, pitch, length, and `1–8` starts with beginner-friendly **Tight / Regular / Wide / None** Fit, Nozzle/Layer scaling, and **Regular / Wide** chamfers.
-   - **Advanced Thread** (`advanced-thread`) — Direct raw numeric control (independent upper/lower flank angles, radial/axial clearances, crest/root flats & fillets, custom mm chamfer, nut wall, spacing, prefix).
-   - **Edit Thread** (`edit-thread`) — Update any existing thread in place (including `v0.2.0` designs) with live viewport preview and updated Timeline folder readouts.
+3. Review permissions (`commands@0.2`, `dialog@0.1`, `user-storage@0.1`, `files: []`, `net: false`, `clock: false` — zero filesystem or network permissions) and confirm.
+4. All four commands live in the **Threads** dropdown button on the **Model** tab's **Plugins** group (and its menu, plus SolidCraft AI/MCP plugin tools):
+   - **Preset Thread** (`preset-thread`) — Pick from **35 built-in presets** (Garden Hose, Soda Bottles, Mason Jars, Tire Valves, Camera Tripods/Filters, Metric M5–M24, US UNC, Pipes, IBC S60×6, Cable Glands, plus `Auto-match face`) with saved printer Fit & Nozzle defaults.
+   - **Custom Thread** (`custom-thread`) — Arbitrary diameter, pitch, length, and `1–8` starts with beginner-friendly **Tight / Regular / Wide / None** Fit, remembered Nozzle/Layer defaults, and **Regular / Wide** chamfers.
+   - **Advanced Thread** (`advanced-thread`) — Direct raw numeric control (independent upper/lower flank angles, radial/axial clearances, crest/root flats & fillets, custom mm chamfer, nut wall, spacing, prefix), hiding inapplicable pair fields automatically.
+   - **Edit Thread** (`edit-thread`) — Auto-populates the selected (or latest) thread's current dimensions, angles, clearances, flats, fillets, handedness, and chamfers into the dialog for live-previewed in-place updates.
 
 > [!TIP]
 > On **Preset Thread**, **Custom Thread**, and **Advanced Thread**, pick a cylindrical shaft/hole face to thread an existing part directly—or leave **Cylindrical Face** blank to generate a standalone **Bolt + Nut** test pair!
 
 ---
 
-## Commands & Presets (`v0.3.0`)
+## Commands & Presets (`v0.4.0`)
 
 ### 1. `preset-thread` — Standard Threads with 3D-Print Clearance
 
-Pick a preset and optionally check **3D Print Adjustments** (on by default):
+Pick a preset and optionally check **3D Print Adjustments** (on by default; unchecking it cleanly hides the Fit/Nozzle/Layer/Mating fields). Your **Fit**, **Nozzle Width**, **Layer Height**, and **Mating With** choices are remembered per user across designs:
 
 - **Keeps True Mating Flanks:** Standard presets preserve their real flank angles (`60°` ISO/UNC/GHT, `55°` BSPP, `80°` PG, `10°/45°` & `30°/45°` buttress/bottle, `29°` ACME) so printed parts mate cleanly with metal or factory hardware.
 - **Fit Tiers (at `0.4 mm` nozzle / `0.2 mm` layer):** `Tight` (`0.12 / 0.06 mm`), `Regular` (`0.20 / 0.10 mm`, default), `Wide` (`0.32 / 0.16 mm`), or `None` (`0.00 mm`), scaled gently for nozzle width and layer height while clamping fine-thread flats (`≤ 0.25 × pitch`) so delicate threads never disappear.
@@ -105,15 +105,15 @@ Pick any shaft or hole (picked internal holes are treated as nominal major diame
 
 Exposes every raw geometric scalar upfront with pre-filled defaults and zero hidden automation: independent `Upper` / `Lower Flank Angle`, exact `Radial Clearance` & `Axial Backlash`, split `Crest` / `Root Flat`, `Crest` / `Root Fillet`, optional `Custom Chamfer Size (mm)`, `Nut Wall`, `Pair Spacing`, and `Parameter Prefix`.
 
-### 4. `edit-thread` — Live-Previewed Updates
+### 4. `edit-thread` — Pre-Filled Live-Previewed Updates
 
-Every thread's collapsed Timeline folder shows its live values (for example: `Garden Hose 3/4" GHT · 30°/30° · R0.20 A0.10 [t1]`), so you can read the active parameters directly off the Timeline before opening **Edit Thread**.
+Opening **Edit Thread** automatically queries your design via `dialog@0.1` and pre-fills the selected (or latest) thread's current **Major Diameter**, **Pitch**, **Length**, **Starts**, **Left-Hand Thread**, **Flank Angles**, **Clearances**, **Crest/Root Flats & Fillets**, **End Chamfer**, **Nut Wall**, and **Pair Spacing**, while hiding non-applicable controls (e.g., `Major Diameter` on picked cylinders, fillets on flat-tooth threads, or `Nut Wall`/`Pair Spacing` on single shafts/holes). Every thread's collapsed Timeline folder also displays its active values (`Garden Hose 3/4" GHT · 30°/30° · R0.20 A0.10 [t1]`).
 
-- Numeric dimensions, clearances, and flats apply atomically via `parameters.change`.
+- Numeric dimensions, clearances, and flats apply atomically via `parameters.change` (untouched pre-filled fields are skipped cleanly).
 - `Left-Hand Thread` edits coils in place via `timeline.edit`.
 - `End Chamfer` switches live between `Regular`, `Wide`, custom `Chamfer Size (mm)`, and `None` (`timeline.suppress` + `{p}_chamfer`).
 - Updating `Edit Thread` automatically refreshes the Timeline folder's parameter summary.
-- Backward-compatible with threads created in `v0.2.0`.
+- Backward-compatible with threads created in `v0.2.0` and `v0.3.0`.
 
 ---
 
@@ -128,18 +128,18 @@ cargo test --offline
 # Generate standalone SolidCraft CLI preview scripts in target/preview/
 cargo run --offline --bin preview
 
-# Build dist/custom-threads.zip (with minified plugin.json <= 16 KiB) and run solidcraft-cli check/inspect/test
+# Build dist/custom-threads.zip (with minified plugin.json <= 64 KiB) and run solidcraft-cli check/inspect/test
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1
 
-# Or run SolidCraft 0.45+ CLI validation directly on the packaged archive
+# Or run SolidCraft 0.57+ CLI validation directly on the packaged archive
 solidcraft-cli plugin check dist/custom-threads.zip
 solidcraft-cli plugin test dist/custom-threads.zip --require-cases
 ```
 
 ### Project Layout
 
-- `plugin.json` — SolidCraft `commands@0.1` plugin manifest and JSON Schema inputs (minified on package to stay under SolidCraft's `16 KiB` limit).
-- `wit/plugin.wit` — Official SolidCraft `v0.44.1` WIT contract (`craft:plugin@0.1.0`).
+- `plugin.json` — SolidCraft `commands@0.2` / `dialog@0.1` / `user-storage@0.1` plugin manifest (`Threads` dropdown ribbon group, conditional field visibility, minified on package to stay under SolidCraft's `64 KiB` limit).
+- `wit/plugin.wit` — SolidCraft `v0.57.0` WIT contract (`craft:plugin@0.2.0`).
 - `assets/*.svg` — Monochrome `64×64` SolidCraft-compliant icons for the four commands (`preset-thread`, `custom-thread`, `advanced-thread`, `edit-thread`).
 - `tests/` — Native `solidcraft-cli plugin test` suite (`tests/*.json` cases + plain-text starter fixtures in `tests/fixtures/`).
 - `src/presets.rs` — 33 fixed standard presets + full ISO `M3–M64` and US UNC `#10–1"` auto-match tables.

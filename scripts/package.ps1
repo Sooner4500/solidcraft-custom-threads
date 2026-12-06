@@ -57,7 +57,7 @@ try {
         throw "wasm-tools validate failed"
     }
 
-    # Minify plugin.json without BOM and verify SolidCraft's 16 KiB manifest cap.
+    # Minify plugin.json without BOM and verify SolidCraft's 64 KiB manifest cap.
     $manifestRaw = Get-Content (Join-Path $repoRoot "plugin.json") -Raw -Encoding UTF8
     $manifestObj = $manifestRaw | ConvertFrom-Json
     $manifestMin = $manifestObj | ConvertTo-Json -Depth 32 -Compress
@@ -65,9 +65,9 @@ try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($manifestOut, $manifestMin, $utf8NoBom)
     $manifestBytes = (Get-Item $manifestOut).Length
-    Write-Host "Minified plugin.json: $manifestBytes bytes (limit: 16384)"
-    if ($manifestBytes -gt 16384) {
-        throw "Minified plugin.json exceeds SolidCraft 16 KiB limit ($manifestBytes > 16384)"
+    Write-Host "Minified plugin.json: $manifestBytes bytes (limit: 65536)"
+    if ($manifestBytes -gt 65536) {
+        throw "Minified plugin.json exceeds SolidCraft 64 KiB limit ($manifestBytes > 65536)"
     }
 
     $assetFiles = Get-ChildItem (Join-Path $repoRoot "assets") -Filter "*.svg" -File

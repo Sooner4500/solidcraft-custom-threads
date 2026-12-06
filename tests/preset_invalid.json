@@ -6,6 +6,6 @@
   },
   "expect": {
     "error": "invalid_input",
-    "message": "Unknown thread preset"
+    "message": "must be one of"
   }
 }

@@ -25,6 +25,10 @@ use std::collections::HashMap;
 pub trait Runner {
     fn run(&mut self, command: &str, args: Value) -> Result<Value, String>;
     fn log(&mut self, _message: &str) {}
+    fn user_get(&mut self, _key: &str) -> Option<String> {
+        None
+    }
+    fn user_set(&mut self, _key: &str, _value: &str) {}
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +111,109 @@ fn get_bool(v: &Value, key: &str, default: bool) -> Result<bool, PluginAppError>
         Some(x) => x
             .as_bool()
             .ok_or_else(|| PluginAppError::input(key, format!("{key} must be a boolean"))),
+    }
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
+}
+
+fn approx_eq(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 6e-5
+}
+
+fn changed_opt_f64(ov: Option<f64>, cur: f64) -> Option<f64> {
+    ov.filter(|&v| !approx_eq(v, cur))
+}
+
+const USER_STORAGE_PRINTER_KEY: &str = "printer_defaults";
+
+fn default_fit_str() -> String {
+    "regular".to_string()
+}
+
+fn default_nozzle_mm() -> f64 {
+    0.40
+}
+
+fn default_layer_mm() -> f64 {
+    0.20
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct SavedPrinterDefaults {
+    #[serde(default = "default_fit_str")]
+    fdm_fit: String,
+    #[serde(default = "default_nozzle_mm")]
+    fdm_nozzle_mm: f64,
+    #[serde(default = "default_layer_mm")]
+    fdm_layer_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset_fdm_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_fdm_target: Option<String>,
+}
+
+fn load_printer_defaults<R: Runner>(r: &mut R) -> Option<SavedPrinterDefaults> {
+    let raw = r.user_get(USER_STORAGE_PRINTER_KEY)?;
+    let parsed: SavedPrinterDefaults = serde_json::from_str(&raw).ok()?;
+    if !matches!(parsed.fdm_fit.as_str(), "tight" | "regular" | "wide" | "none")
+        || !parsed.fdm_nozzle_mm.is_finite()
+        || parsed.fdm_nozzle_mm <= 0.0
+        || !parsed.fdm_layer_mm.is_finite()
+        || parsed.fdm_layer_mm <= 0.0
+    {
+        return None;
+    }
+    Some(parsed)
+}
+
+fn is_preview_run<R: Runner>(r: &mut R) -> bool {
+    r.run("plugin.preview", json!({}))
+        .ok()
+        .and_then(|v| v.get("preview").and_then(Value::as_bool))
+        == Some(true)
+}
+
+fn save_printer_defaults<R: Runner>(
+    r: &mut R,
+    entry: &str,
+    fit: FitTier,
+    nozzle_mm: f64,
+    layer_mm: f64,
+    mating: MatingTarget,
+) {
+    if is_preview_run(r) {
+        return;
+    }
+    let mut cur = load_printer_defaults(r).unwrap_or(SavedPrinterDefaults {
+        fdm_fit: default_fit_str(),
+        fdm_nozzle_mm: default_nozzle_mm(),
+        fdm_layer_mm: default_layer_mm(),
+        preset_fdm_target: None,
+        custom_fdm_target: None,
+    });
+    cur.fdm_fit = match fit {
+        FitTier::Tight => "tight",
+        FitTier::Regular => "regular",
+        FitTier::Wide => "wide",
+        FitTier::None => "none",
+    }
+    .to_string();
+    cur.fdm_nozzle_mm = round4(nozzle_mm);
+    cur.fdm_layer_mm = round4(layer_mm);
+    let mating_str = match mating {
+        MatingTarget::Metal => "metal",
+        MatingTarget::Printed => "printed",
+    }
+    .to_string();
+    if entry == "preset-thread" {
+        cur.preset_fdm_target = Some(mating_str);
+    } else if entry == "custom-thread" {
+        cur.custom_fdm_target = Some(mating_str);
+    }
+    if let Ok(serialized) = serde_json::to_string(&cur) {
+        r.user_set(USER_STORAGE_PRINTER_KEY, &serialized);
     }
 }
 
@@ -979,7 +1086,7 @@ pub fn run_preset_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, 
     let output = OutputChoice::parse(params.get("opt_output").and_then(Value::as_str))?;
     let target = resolve_target_mode(r, params, output)?;
 
-    match target {
+    let result = match target {
         ResolvedTarget::PickedFace {
             body,
             index,
@@ -1033,7 +1140,11 @@ pub fn run_preset_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, 
             };
             run_standalone(r, pair_mode, exec, None)
         }
+    }?;
+    if fdm_adjust {
+        save_printer_defaults(r, "preset-thread", fit, nozzle_mm, layer_mm, mating);
     }
+    Ok(result)
 }
 
 pub fn run_custom_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, PluginAppError> {
@@ -1066,7 +1177,7 @@ pub fn run_custom_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, 
     // Early validation before modifying/reading geometry where standalone checks apply.
     let target = resolve_target_mode(r, params, output)?;
 
-    match target {
+    let result = match target {
         ResolvedTarget::PickedFace {
             body,
             index,
@@ -1120,7 +1231,11 @@ pub fn run_custom_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, 
             };
             run_standalone(r, pair_mode, exec, None)
         }
+    }?;
+    if fdm_adjust {
+        save_printer_defaults(r, "custom-thread", fit, nozzle_mm, layer_mm, mating);
     }
+    Ok(result)
 }
 
 pub fn run_advanced_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, PluginAppError> {
@@ -1248,6 +1363,7 @@ fn resolve_target_meta<R: Runner>(
     r: &mut R,
     params: &Value,
     metas: &[ThreadMeta],
+    allow_selection_fallback: bool,
 ) -> Result<ThreadMeta, PluginAppError> {
     if metas.is_empty() {
         return Err(PluginAppError::input(
@@ -1309,7 +1425,8 @@ fn resolve_target_meta<R: Runner>(
             });
     }
 
-    if let Ok(sel) = r.run("selection.get", json!({"detail": true}))
+    if allow_selection_fallback
+        && let Ok(sel) = r.run("selection.get", json!({"detail": true}))
         && let Some(items) = sel.get("items").and_then(Value::as_array)
     {
         for item in items {
@@ -1322,6 +1439,136 @@ fn resolve_target_meta<R: Runner>(
     }
 
     Ok(metas.last().unwrap().clone())
+}
+
+struct ResolvedEditState {
+    meta: ThreadMeta,
+    metas: Vec<ThreadMeta>,
+    param_vals: HashMap<String, f64>,
+    cur_major_d: f64,
+    cur_pitch: f64,
+    cur_length: f64,
+    cur_starts: u32,
+    cur_upper: f64,
+    cur_lower: f64,
+    old_rad_clr: f64,
+    cur_ax_clr: f64,
+    cur_crest_flat: f64,
+    cur_root_flat: f64,
+    cur_crest_fil: f64,
+    cur_root_fil: f64,
+    cur_nut_wall: Option<f64>,
+    cur_spacing: Option<f64>,
+    cur_chamfer_mm: f64,
+    old_depth: f64,
+    old_chamfer_size: ChamferSize,
+}
+
+fn resolve_edit_state<R: Runner>(
+    r: &mut R,
+    params: &Value,
+    allow_selection_fallback: bool,
+) -> Result<ResolvedEditState, PluginAppError> {
+    let params_list = r
+        .run("parameters.list", json!({"filter": "user"}))
+        .map_err(|e| PluginAppError::command("parameters.list", e))?;
+    let (param_vals, metas) = extract_param_state(&params_list);
+    let meta = resolve_target_meta(r, params, &metas, allow_selection_fallback)?;
+    let p = meta.prefix.clone();
+
+    let read_num = |suffix: &str| -> Result<f64, PluginAppError> {
+        let key = format!("{p}_{suffix}");
+        param_vals.get(&key).copied().ok_or_else(|| {
+            PluginAppError::command("parameters.list", format!("missing expected parameter '{key}'"))
+        })
+    };
+
+    let old_rad_clr = if meta.apply_clearance {
+        read_num("radial_clr")?
+    } else {
+        0.0
+    };
+    let cur_ax_clr = if meta.apply_clearance {
+        read_num("axial_clr")?
+    } else {
+        0.0
+    };
+    let cur_pitch = read_num("pitch")?;
+    let cur_length = read_num("length")?;
+    let cur_starts = read_num("starts")?.round().max(1.0) as u32;
+    let cur_upper = read_num("upper_ang")?;
+    let cur_lower = read_num("lower_ang")?;
+    let cur_crest_flat = read_num("crest_flat")?;
+    let cur_root_flat = read_num("root_flat")?;
+    let cur_crest_fil = if meta.has_crest_fillet {
+        read_num("crest_fillet")?
+    } else {
+        0.0
+    };
+    let cur_root_fil = if meta.has_root_fillet {
+        read_num("root_fillet")?
+    } else {
+        0.0
+    };
+    let cur_nut_wall = if meta.has_nut_wall {
+        Some(read_num("nut_wall")?)
+    } else {
+        None
+    };
+    let cur_spacing = if meta.has_spacing {
+        Some(read_num("spacing")?)
+    } else {
+        None
+    };
+
+    let old_depth = (cur_pitch - cur_crest_flat - cur_root_flat)
+        / (cur_upper.to_radians().tan() + cur_lower.to_radians().tan());
+
+    let (cur_major_d, _base_r_opt) = if meta.offset_mode.is_some() || meta.has_major_d {
+        (read_num("major_d")?, meta.base_radius)
+    } else {
+        let br = read_num("base_r")?;
+        let md = if meta.kind == "internal" {
+            2.0 * (br + old_depth)
+        } else {
+            2.0 * br
+        };
+        (md, Some(br))
+    };
+
+    let cur_chamfer_eval = param_vals.get(&format!("{p}_chamfer")).copied();
+    let cur_chamfer_mm = cur_chamfer_eval.unwrap_or_else(|| match meta.chamfer_size.as_deref() {
+        Some("wide") => (old_depth * 1.5).min(2.2),
+        _ => (old_depth * 0.95).min(1.5),
+    });
+    let old_chamfer_size = match meta.chamfer_size.as_deref() {
+        Some("wide") => ChamferSize::Wide,
+        Some("custom") => ChamferSize::Custom(cur_chamfer_mm),
+        _ => ChamferSize::Regular,
+    };
+
+    Ok(ResolvedEditState {
+        meta,
+        metas,
+        param_vals,
+        cur_major_d,
+        cur_pitch,
+        cur_length,
+        cur_starts,
+        cur_upper,
+        cur_lower,
+        old_rad_clr,
+        cur_ax_clr,
+        cur_crest_flat,
+        cur_root_flat,
+        cur_crest_fil,
+        cur_root_fil,
+        cur_nut_wall,
+        cur_spacing,
+        cur_chamfer_mm,
+        old_depth,
+        old_chamfer_size,
+    })
 }
 
 pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, PluginAppError> {
@@ -1356,55 +1603,46 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
         }
     };
 
-    let ov_major = opt_f64(params, "major_diameter")?;
-    let ov_pitch = opt_f64(params, "pitch")?;
-    let ov_length = opt_f64(params, "length")?;
-    let ov_starts = opt_u32(params, "starts")?;
-    let ov_upper = opt_f64(params, "upper_flank_angle_deg")?;
-    let ov_lower = opt_f64(params, "lower_flank_angle_deg")?;
-    let ov_rad_clr = opt_f64(params, "radial_clearance")?;
-    let ov_ax_clr = opt_f64(params, "axial_clearance")?;
-    let ov_crest_flat = opt_f64(params, "crest_flat")?;
-    let ov_root_flat = opt_f64(params, "root_flat")?;
-    let ov_crest_fil = opt_f64(params, "crest_fillet")?;
-    let ov_root_fil = opt_f64(params, "root_fillet")?;
-    let ov_chamfer_mm = opt_f64(params, "chamfer_mm")?;
-    let ov_nut_wall = opt_f64(params, "nut_wall_thickness")?;
-    let ov_spacing = opt_f64(params, "pair_spacing")?;
+    let raw_ov_major = opt_f64(params, "major_diameter")?;
+    let raw_ov_pitch = opt_f64(params, "pitch")?;
+    let raw_ov_length = opt_f64(params, "length")?;
+    let raw_ov_starts = opt_u32(params, "starts")?;
+    let raw_ov_upper = opt_f64(params, "upper_flank_angle_deg")?;
+    let raw_ov_lower = opt_f64(params, "lower_flank_angle_deg")?;
+    let raw_ov_rad_clr = opt_f64(params, "radial_clearance")?;
+    let raw_ov_ax_clr = opt_f64(params, "axial_clearance")?;
+    let raw_ov_crest_flat = opt_f64(params, "crest_flat")?;
+    let raw_ov_root_flat = opt_f64(params, "root_flat")?;
+    let raw_ov_crest_fil = opt_f64(params, "crest_fillet")?;
+    let raw_ov_root_fil = opt_f64(params, "root_fillet")?;
+    let raw_ov_chamfer_mm = opt_f64(params, "chamfer_mm")?;
+    let raw_ov_nut_wall = opt_f64(params, "nut_wall_thickness")?;
+    let raw_ov_spacing = opt_f64(params, "pair_spacing")?;
 
-    let params_list = r
-        .run("parameters.list", json!({"filter": "user"}))
-        .map_err(|e| PluginAppError::command("parameters.list", e))?;
-    let (param_vals, metas) = extract_param_state(&params_list);
-    let mut meta = resolve_target_meta(r, params, &metas)?;
+    let st = resolve_edit_state(r, params, true)?;
+    let mut meta = st.meta.clone();
     let p = meta.prefix.clone();
+    let param_vals = &st.param_vals;
 
-    let read_num = |suffix: &str| -> Result<f64, PluginAppError> {
-        let key = format!("{p}_{suffix}");
-        param_vals.get(&key).copied().ok_or_else(|| {
-            PluginAppError::command("parameters.list", format!("missing expected parameter '{key}'"))
-        })
-    };
-
-    if ov_major.is_some() && !meta.has_major_d {
+    if raw_ov_major.is_some() && !meta.has_major_d {
         return Err(PluginAppError::input(
             "major_diameter",
             "Cannot resize major_diameter on a thread applied to an existing cylinder; edit the base feature instead.",
         ));
     }
-    if ov_nut_wall.is_some() && !meta.has_nut_wall {
+    if raw_ov_nut_wall.is_some() && !meta.has_nut_wall {
         return Err(PluginAppError::input(
             "nut_wall_thickness",
             "This thread has no Nut body.",
         ));
     }
-    if ov_spacing.is_some() && !meta.has_spacing {
+    if raw_ov_spacing.is_some() && !meta.has_spacing {
         return Err(PluginAppError::input(
             "pair_spacing",
             "This thread does not have a side-by-side Bolt + Nut spacing parameter.",
         ));
     }
-    if let Some(cf) = ov_crest_fil {
+    if let Some(cf) = raw_ov_crest_fil {
         if !meta.has_crest_fillet {
             if cf > 1e-6 {
                 return Err(PluginAppError::input(
@@ -1419,7 +1657,7 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
             ));
         }
     }
-    if let Some(rf) = ov_root_fil {
+    if let Some(rf) = raw_ov_root_fil {
         if !meta.has_root_fillet {
             if rf > 1e-6 {
                 return Err(PluginAppError::input(
@@ -1435,13 +1673,13 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
         }
     }
     if !meta.apply_clearance {
-        if ov_rad_clr.is_some_and(|v| v > 1e-6) {
+        if raw_ov_rad_clr.is_some_and(|v| v > 1e-6) {
             return Err(PluginAppError::input(
                 "radial_clearance",
                 "This thread was created without clearance offsets (nominal external/bolt mode); edit the mating nut instead.",
             ));
         }
-        if ov_ax_clr.is_some_and(|v| v > 1e-6) {
+        if raw_ov_ax_clr.is_some_and(|v| v > 1e-6) {
             return Err(PluginAppError::input(
                 "axial_clearance",
                 "This thread was created without clearance offsets (nominal external/bolt mode); edit the mating nut instead.",
@@ -1449,7 +1687,7 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
         }
     }
 
-    if let Some(len) = ov_length
+    if let Some(len) = raw_ov_length
         && let Some(max_span) = meta.face_span
         && len > max_span + 1e-4
     {
@@ -1469,33 +1707,37 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
         ));
     }
 
-    let old_rad_clr = if meta.apply_clearance {
-        read_num("radial_clr")?
-    } else {
-        0.0
-    };
-    let cur_ax_clr = if meta.apply_clearance {
-        read_num("axial_clr")?
-    } else {
-        0.0
-    };
-    let cur_pitch = read_num("pitch")?;
-    let cur_length = read_num("length")?;
-    let cur_starts = read_num("starts")?.round().max(1.0) as u32;
-    let cur_upper = read_num("upper_ang")?;
-    let cur_lower = read_num("lower_ang")?;
-    let cur_crest_flat = read_num("crest_flat")?;
-    let cur_root_flat = read_num("root_flat")?;
-    let cur_crest_fil = if meta.has_crest_fillet {
-        read_num("crest_fillet")?
-    } else {
-        0.0
-    };
-    let cur_root_fil = if meta.has_root_fillet {
-        read_num("root_fillet")?
-    } else {
-        0.0
-    };
+    let old_rad_clr = st.old_rad_clr;
+    let cur_ax_clr = st.cur_ax_clr;
+    let cur_pitch = st.cur_pitch;
+    let cur_length = st.cur_length;
+    let cur_starts = st.cur_starts;
+    let cur_upper = st.cur_upper;
+    let cur_lower = st.cur_lower;
+    let cur_crest_flat = st.cur_crest_flat;
+    let cur_root_flat = st.cur_root_flat;
+    let cur_crest_fil = st.cur_crest_fil;
+    let cur_root_fil = st.cur_root_fil;
+    let old_depth = st.old_depth;
+    let old_chamfer_size = st.old_chamfer_size;
+
+    let ov_major = changed_opt_f64(raw_ov_major, st.cur_major_d);
+    let ov_pitch = changed_opt_f64(raw_ov_pitch, cur_pitch);
+    let ov_length = changed_opt_f64(raw_ov_length, cur_length);
+    let ov_starts = raw_ov_starts.filter(|&s| s != cur_starts);
+    let ov_upper = changed_opt_f64(raw_ov_upper, cur_upper);
+    let ov_lower = changed_opt_f64(raw_ov_lower, cur_lower);
+    let ov_rad_clr = changed_opt_f64(raw_ov_rad_clr, old_rad_clr);
+    let ov_ax_clr = changed_opt_f64(raw_ov_ax_clr, cur_ax_clr);
+    let ov_crest_flat = changed_opt_f64(raw_ov_crest_flat, cur_crest_flat);
+    let ov_root_flat = changed_opt_f64(raw_ov_root_flat, cur_root_flat);
+    let ov_crest_fil = changed_opt_f64(raw_ov_crest_fil, cur_crest_fil);
+    let ov_root_fil = changed_opt_f64(raw_ov_root_fil, cur_root_fil);
+    let ov_nut_wall = raw_ov_nut_wall.filter(|&v| st.cur_nut_wall.is_none_or(|c| !approx_eq(v, c)));
+    let ov_spacing = raw_ov_spacing.filter(|&v| st.cur_spacing.is_none_or(|c| !approx_eq(v, c)));
+    let ov_chamfer_mm = raw_ov_chamfer_mm.filter(|&mm| {
+        !(matches!(old_chamfer_size, ChamferSize::Custom(_)) && approx_eq(mm, st.cur_chamfer_mm))
+    });
 
     let new_pitch = ov_pitch.unwrap_or(cur_pitch);
     let new_upper = ov_upper.unwrap_or(cur_upper);
@@ -1503,28 +1745,27 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
     let new_crest_flat = ov_crest_flat.unwrap_or(cur_crest_flat);
     let new_root_flat = ov_root_flat.unwrap_or(cur_root_flat);
 
-    let old_depth = (cur_pitch - cur_crest_flat - cur_root_flat)
-        / (cur_upper.to_radians().tan() + cur_lower.to_radians().tan());
     let est_new_depth = (new_pitch - new_crest_flat - new_root_flat)
         / (new_upper.to_radians().tan() + new_lower.to_radians().tan());
 
     let (cur_major_d, base_r_opt) = if meta.offset_mode.is_some() || meta.has_major_d {
-        let md = read_num("major_d")?;
-        (md, meta.base_radius)
+        (st.cur_major_d, meta.base_radius)
     } else {
-        let br = read_num("base_r")?;
+        let br = param_vals
+            .get(&format!("{p}_base_r"))
+            .copied()
+            .ok_or_else(|| {
+                PluginAppError::command(
+                    "parameters.list",
+                    format!("missing expected parameter '{p}_base_r'"),
+                )
+            })?;
         let md = if meta.kind == "internal" {
             2.0 * (br + est_new_depth)
         } else {
             2.0 * br
         };
         (md, Some(br))
-    };
-
-    let old_chamfer_size = match meta.chamfer_size.as_deref() {
-        Some("wide") => ChamferSize::Wide,
-        Some("custom") => ChamferSize::Custom(read_num("chamfer").unwrap_or(old_depth * 0.95)),
-        _ => ChamferSize::Regular,
     };
 
     let next_chamfer_size = if let Some(mm) = ov_chamfer_mm {
@@ -1670,9 +1911,19 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
     if let Some(v) = ov_spacing {
         changes.insert(format!("{p}_spacing"), json!(format!("{v:.6} mm")));
     }
-    if ov_chamfer_mm.is_some()
-        || matches!(req_chamfer, Some(EditChamferReq::Regular | EditChamferReq::Wide))
-    {
+    let cur_chamfer_mode = if meta.end_chamfer == "none" {
+        Some(EditChamferReq::None)
+    } else {
+        match meta.chamfer_size.as_deref() {
+            Some("wide") => Some(EditChamferReq::Wide),
+            _ => Some(EditChamferReq::Regular),
+        }
+    };
+    let update_chamfer_expr = ov_chamfer_mm.is_some()
+        || (matches!(req_chamfer, Some(EditChamferReq::Regular | EditChamferReq::Wide))
+            && (req_chamfer != cur_chamfer_mode
+                || matches!(old_chamfer_size, ChamferSize::Custom(_))));
+    if update_chamfer_expr {
         changes.insert(
             format!("{p}_chamfer"),
             json!(chamfer_expression(&p, next_chamfer_size, meta.has_nut_wall)),
@@ -1725,8 +1976,7 @@ pub fn edit_thread<R: Runner>(r: &mut R, params: &Value) -> Result<Value, Plugin
 
     let new_size_str = format_chamfer_size(next_chamfer_size).to_string();
     if meta.chamfer_size.as_deref() != Some(new_size_str.as_str())
-        && (ov_chamfer_mm.is_some()
-            || matches!(req_chamfer, Some(EditChamferReq::Regular | EditChamferReq::Wide)))
+        && update_chamfer_expr
     {
         meta.chamfer_size = Some(new_size_str);
         meta_changed = true;
@@ -1824,6 +2074,248 @@ pub fn execute_entry<R: Runner>(
     }
 }
 
+pub fn dialog_update_fields<R: Runner>(
+    r: &mut R,
+    entry: &str,
+    values: &Value,
+) -> Result<Value, PluginAppError> {
+    match entry {
+        "preset-thread" | "preset_thread" | "custom-thread" | "custom_thread" => {
+            let show_fdm = values
+                .get("fdm_adjust")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let saved = load_printer_defaults(r);
+            let canonical_entry = if entry.starts_with("preset") {
+                "preset-thread"
+            } else {
+                "custom-thread"
+            };
+            let mut updates = serde_json::Map::new();
+            let mut fit_obj = json!({"visible": show_fdm});
+            let mut nz_obj = json!({"visible": show_fdm});
+            let mut ly_obj = json!({"visible": show_fdm});
+            let mut tgt_obj = json!({"visible": show_fdm});
+            if let Some(ref s) = saved {
+                fit_obj["default"] = json!(s.fdm_fit);
+                nz_obj["default"] = json!(round4(s.fdm_nozzle_mm));
+                ly_obj["default"] = json!(round4(s.fdm_layer_mm));
+                let saved_tgt = if canonical_entry == "preset-thread" {
+                    s.preset_fdm_target.as_deref()
+                } else {
+                    s.custom_fdm_target.as_deref()
+                };
+                if let Some(t) = saved_tgt {
+                    tgt_obj["default"] = json!(t);
+                }
+            }
+            updates.insert("fdm_fit".into(), fit_obj);
+            updates.insert("fdm_nozzle_mm".into(), nz_obj);
+            updates.insert("fdm_layer_mm".into(), ly_obj);
+            updates.insert("fdm_target".into(), tgt_obj);
+            Ok(Value::Object(updates))
+        }
+        "edit-thread" | "edit_thread" => match resolve_edit_state(r, values, false) {
+            Ok(st) => {
+                let mut u = serde_json::Map::new();
+                let avail: Vec<&str> = st.metas.iter().map(|m| m.prefix.as_str()).collect();
+                let display = st.meta.label.as_deref().unwrap_or("Thread");
+                u.insert(
+                    "target".into(),
+                    json!({
+                        "visible": true,
+                        "enabled": true,
+                        "hint": format!("Editing {} [{}]", display, st.meta.prefix),
+                    }),
+                );
+                u.insert(
+                    "param_prefix".into(),
+                    json!({
+                        "visible": true,
+                        "enabled": true,
+                        "hint": format!("Active: {} (in design: {})", st.meta.prefix, avail.join(", ")),
+                    }),
+                );
+                u.insert(
+                    "major_diameter".into(),
+                    if st.meta.has_major_d {
+                        json!({"visible": true, "enabled": true, "default": round4(st.cur_major_d)})
+                    } else {
+                        json!({"visible": false, "enabled": false})
+                    },
+                );
+                u.insert(
+                    "pitch".into(),
+                    json!({"visible": true, "enabled": true, "default": round4(st.cur_pitch)}),
+                );
+                let len_hint = if let Some(max_span) = st.meta.face_span {
+                    format!("Max span on picked face: {:.2} mm", max_span)
+                } else {
+                    "Thread length along axis (mm)".to_string()
+                };
+                u.insert(
+                    "length".into(),
+                    json!({"visible": true, "enabled": true, "default": round4(st.cur_length), "hint": len_hint}),
+                );
+                u.insert(
+                    "starts".into(),
+                    json!({"visible": true, "enabled": true, "default": st.cur_starts}),
+                );
+                u.insert(
+                    "left_hand".into(),
+                    json!({
+                        "visible": true,
+                        "enabled": true,
+                        "default": if st.meta.left_hand { "left" } else { "right" }
+                    }),
+                );
+                u.insert(
+                    "upper_flank_angle_deg".into(),
+                    json!({"visible": true, "enabled": true, "default": round4(st.cur_upper)}),
+                );
+                u.insert(
+                    "lower_flank_angle_deg".into(),
+                    json!({"visible": true, "enabled": true, "default": round4(st.cur_lower)}),
+                );
+                if st.meta.apply_clearance {
+                    u.insert(
+                        "radial_clearance".into(),
+                        json!({"visible": true, "enabled": true, "default": round4(st.old_rad_clr)}),
+                    );
+                    u.insert(
+                        "axial_clearance".into(),
+                        json!({"visible": true, "enabled": true, "default": round4(st.cur_ax_clr)}),
+                    );
+                } else {
+                    u.insert("radial_clearance".into(), json!({"visible": false, "enabled": false}));
+                    u.insert("axial_clearance".into(), json!({"visible": false, "enabled": false}));
+                }
+                u.insert(
+                    "crest_flat".into(),
+                    json!({"visible": true, "enabled": true, "default": round4(st.cur_crest_flat)}),
+                );
+                u.insert(
+                    "root_flat".into(),
+                    json!({"visible": true, "enabled": true, "default": round4(st.cur_root_flat)}),
+                );
+                u.insert(
+                    "crest_fillet".into(),
+                    if st.meta.has_crest_fillet {
+                        json!({"visible": true, "enabled": true, "default": round4(st.cur_crest_fil)})
+                    } else {
+                        json!({"visible": false, "enabled": false})
+                    },
+                );
+                u.insert(
+                    "root_fillet".into(),
+                    if st.meta.has_root_fillet {
+                        json!({"visible": true, "enabled": true, "default": round4(st.cur_root_fil)})
+                    } else {
+                        json!({"visible": false, "enabled": false})
+                    },
+                );
+
+                if st.meta.chamfers.is_empty() {
+                    u.insert("end_chamfer".into(), json!({"visible": false, "enabled": false}));
+                    u.insert("chamfer_mm".into(), json!({"visible": false, "enabled": false}));
+                } else {
+                    let cur_ec = if st.meta.end_chamfer == "none" {
+                        "none"
+                    } else {
+                        match st.meta.chamfer_size.as_deref() {
+                            Some("wide") => "wide",
+                            Some("custom") => "keep",
+                            _ => "regular",
+                        }
+                    };
+                    u.insert(
+                        "end_chamfer".into(),
+                        json!({"visible": true, "enabled": true, "default": cur_ec}),
+                    );
+                    let active_ec = values
+                        .get("end_chamfer")
+                        .and_then(Value::as_str)
+                        .unwrap_or(cur_ec);
+                    let show_chamfer_mm = active_ec != "none";
+                    let mut ch_obj = json!({
+                        "visible": show_chamfer_mm,
+                        "enabled": show_chamfer_mm,
+                        "hint": format!("Current width: {:.2} mm (optional exact mm override)", st.cur_chamfer_mm),
+                    });
+                    if st.meta.chamfer_size.as_deref() == Some("custom") && show_chamfer_mm {
+                        ch_obj["default"] = json!(round4(st.cur_chamfer_mm));
+                    }
+                    u.insert("chamfer_mm".into(), ch_obj);
+                }
+
+                u.insert(
+                    "nut_wall_thickness".into(),
+                    if let Some(nw) = st.cur_nut_wall {
+                        json!({"visible": true, "enabled": true, "default": round4(nw)})
+                    } else {
+                        json!({"visible": false, "enabled": false})
+                    },
+                );
+                u.insert(
+                    "pair_spacing".into(),
+                    if let Some(sp) = st.cur_spacing {
+                        json!({"visible": true, "enabled": true, "default": round4(sp)})
+                    } else {
+                        json!({"visible": false, "enabled": false})
+                    },
+                );
+                Ok(Value::Object(u))
+            }
+            Err(err) => {
+                let (err_field, reason) = match err {
+                    PluginAppError::Input { field, reason } => (field, reason),
+                    PluginAppError::Command { reason, .. } => ("target".to_string(), reason),
+                };
+                let mut u = serde_json::Map::new();
+                u.insert(
+                    "target".into(),
+                    json!({
+                        "visible": true,
+                        "enabled": true,
+                        "hint": if err_field == "target" { reason.clone() } else { "Select a Custom Thread face/body or fix Parameter Prefix.".to_string() },
+                    }),
+                );
+                u.insert(
+                    "param_prefix".into(),
+                    json!({
+                        "visible": true,
+                        "enabled": true,
+                        "hint": if err_field == "param_prefix" { reason } else { "Enter thread prefix (e.g. t1) or leave blank for latest.".to_string() },
+                    }),
+                );
+                for f in [
+                    "major_diameter",
+                    "pitch",
+                    "length",
+                    "starts",
+                    "left_hand",
+                    "upper_flank_angle_deg",
+                    "lower_flank_angle_deg",
+                    "radial_clearance",
+                    "axial_clearance",
+                    "crest_flat",
+                    "root_flat",
+                    "crest_fillet",
+                    "root_fillet",
+                    "end_chamfer",
+                    "chamfer_mm",
+                    "nut_wall_thickness",
+                    "pair_spacing",
+                ] {
+                    u.insert(f.into(), json!({"visible": true, "enabled": false}));
+                }
+                Ok(Value::Object(u))
+            }
+        },
+        _ => Ok(json!({})),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod guest {
     wit_bindgen::generate!({ path: "wit", world: "command-plugin" });
@@ -1832,6 +2324,7 @@ mod guest {
     use craft::plugin::{
         commands as host_commands, log,
         types::{CommandFailure, FieldFailure, PluginError},
+        user_storage as host_user_storage,
     };
 
     struct Host;
@@ -1847,6 +2340,14 @@ mod guest {
 
         fn log(&mut self, message: &str) {
             log::log(log::Level::Info, message);
+        }
+
+        fn user_get(&mut self, key: &str) -> Option<String> {
+            host_user_storage::get(key).ok().flatten()
+        }
+
+        fn user_set(&mut self, key: &str, value: &str) {
+            let _ = host_user_storage::set(key, value);
         }
     }
 
@@ -1876,6 +2377,19 @@ mod guest {
         }
     }
 
+    impl exports::craft::plugin::dialog_provider::Guest for CustomThreads {
+        fn update_fields(entry: String, values: String) -> Result<String, PluginError> {
+            let v: Value = serde_json::from_str(&values).map_err(|e| {
+                PluginError::InvalidInput(FieldFailure {
+                    field: "values".into(),
+                    reason: format!("invalid JSON dialog values: {e}"),
+                })
+            })?;
+            let result = dialog_update_fields(&mut Host, &entry, &v).map_err(to_plugin_error)?;
+            Ok(result.to_string())
+        }
+    }
+
     export!(CustomThreads);
 }
 
@@ -1893,6 +2407,8 @@ mod tests {
         next_group_id: u64,
         next_offset_id: u64,
         calls: Vec<(String, Value)>,
+        user_storage: HashMap<String, String>,
+        preview: bool,
     }
 
     fn parse_fake_num(expr: &str) -> Option<f64> {
@@ -1916,6 +2432,8 @@ mod tests {
                 next_group_id: 10,
                 next_offset_id: 1,
                 calls: Vec::new(),
+                user_storage: HashMap::new(),
+                preview: false,
             }
         }
 
@@ -1969,6 +2487,8 @@ mod tests {
                 next_group_id: 10,
                 next_offset_id: 1,
                 calls: Vec::new(),
+                user_storage: HashMap::new(),
+                preview: false,
             }
         }
 
@@ -2013,6 +2533,8 @@ mod tests {
                 next_group_id: 10,
                 next_offset_id: 1,
                 calls: Vec::new(),
+                user_storage: HashMap::new(),
+                preview: false,
             }
         }
 
@@ -2022,9 +2544,18 @@ mod tests {
     }
 
     impl Runner for FakeRunner {
+        fn user_get(&mut self, key: &str) -> Option<String> {
+            self.user_storage.get(key).cloned()
+        }
+
+        fn user_set(&mut self, key: &str, value: &str) {
+            self.user_storage.insert(key.to_string(), value.to_string());
+        }
+
         fn run(&mut self, command: &str, args: Value) -> Result<Value, String> {
             self.calls.push((command.to_string(), args.clone()));
             Ok(match command {
+                "plugin.preview" => json!({"preview": self.preview}),
                 "selection.get" => self.selection.clone(),
                 "model.faces" => self.faces.clone(),
                 "model.edges" => self.edges.clone(),
@@ -2342,7 +2873,7 @@ mod tests {
         let raw = include_str!("../plugin.json");
         let m: Value = serde_json::from_str(raw).unwrap();
         let minified = serde_json::to_vec(&m).unwrap();
-        if minified.len() > 16_384 {
+        if minified.len() > 65_536 {
             let breakdown: Vec<String> = m["runtime"]["entries"]
                 .as_array()
                 .unwrap()
@@ -2356,14 +2887,24 @@ mod tests {
                 })
                 .collect();
             panic!(
-                "Minified plugin.json is {} bytes (> 16,384): {}",
+                "Minified plugin.json is {} bytes (> 65,536): {}",
                 minified.len(),
                 breakdown.join(", ")
             );
         }
         assert_eq!(m["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(m["capabilities"], json!(["commands@0.1"]));
+        assert_eq!(m["min_host_version"], "0.57.0");
+        assert_eq!(
+            m["capabilities"],
+            json!(["commands@0.2", "dialog@0.1", "user-storage@0.1"])
+        );
         assert_eq!(m["runtime"]["permissions"]["command_groups"], json!([]));
+
+        let ribbon_groups = m["runtime"]["ribbon_groups"]
+            .as_array()
+            .expect("runtime.ribbon_groups must be an array");
+        assert_eq!(ribbon_groups.len(), 1);
+        assert_eq!(ribbon_groups[0]["label"], "Threads");
 
         let allowed: Vec<&str> = m["runtime"]["commands"]
             .as_array()
@@ -2444,6 +2985,14 @@ mod tests {
                     &json!({"tooth_crest_fillet": 0.1, "tooth_root_fillet": 0.1}),
                 )
                 .unwrap();
+                let prefill = dialog_update_fields(&mut r, name, &json!({})).unwrap();
+                for (fk, fobj) in prefill.as_object().unwrap() {
+                    if fobj.get("visible").and_then(Value::as_bool) != Some(false)
+                        && let Some(def) = fobj.get("default")
+                    {
+                        defaults.insert(fk.clone(), def.clone());
+                    }
+                }
                 defaults.insert("pitch".into(), json!(3.5));
                 defaults.insert("starts".into(), json!(2));
                 defaults.insert("left_hand".into(), json!("left"));
@@ -2569,5 +3118,193 @@ mod tests {
             total_packaged_files < 256,
             "packaged file count {total_packaged_files} exceeds SolidCraft 256-file cap"
         );
+        let group_icon = ribbon_groups[0]["icon"].as_str().unwrap();
+        assert!(all_referenced_svgs.contains(group_icon));
+        let group_entries: Vec<&str> = ribbon_groups[0]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        for ge in group_entries {
+            assert!(declared_entries.contains(ge), "ribbon_group references unknown entry '{ge}'");
+        }
+    }
+
+    #[test]
+    fn dialog_hook_edit_thread_prefill_hides_inapplicable_and_round_trips_cleanly() {
+        let mut r = FakeRunner::empty_selection();
+        let empty_upd = dialog_update_fields(&mut r, "edit-thread", &json!({})).unwrap();
+        assert_eq!(empty_upd["pitch"]["enabled"], false);
+        assert!(
+            empty_upd["target"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("No Custom Threads found")
+        );
+
+        // Create t1 (Garden Hose Bolt+Nut) and t2 (picked internal bore Ø16).
+        let t1 = execute_entry(
+            &mut r,
+            "preset-thread",
+            &json!({"preset": "ght_3_4", "opt_chamfer": "regular_both"}),
+        )
+        .unwrap();
+        assert_eq!(t1["param_prefix"], "t1");
+
+        r.selection = json!({
+            "count": 1,
+            "items": [{
+                "kind": "face",
+                "type": "face",
+                "body": "NutBlock",
+                "index": 6,
+                "point": [8.0, 0.0, 12.0]
+            }]
+        });
+        r.faces = json!({
+            "body": "NutBlock",
+            "faces": [
+                {
+                    "index": 6,
+                    "name": "F2:side",
+                    "point": [8.0, 0.0, 12.0],
+                    "cylinder": {"origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": 8.0}
+                },
+                {"index": 0, "name": "F1:+z", "point": [12.0, 0.0, 20.0], "plane_normal": [0.0, 0.0, 1.0]},
+                {"index": 7, "name": "F2:bottom", "point": [0.0, 0.0, 4.0], "plane_normal": [0.0, 0.0, 1.0]}
+            ]
+        });
+        r.edges = json!({
+            "edges": [
+                {"name": "F1:+z|F2:side", "start": [8.0, 0.0, 20.0], "mid": [-8.0, 0.0, 20.0], "end": [8.0, 0.0, 20.0]},
+                {"name": "F2:bottom|F2:side", "start": [8.0, 0.0, 4.0], "mid": [-8.0, 0.0, 4.0], "end": [8.0, 0.0, 4.0]}
+            ]
+        });
+        r.mesh = json!({
+            "positions": [[8.0, 0.0, 4.0], [8.0, 0.0, 5.0], [8.0 * 0.2_f64.cos(), 8.0 * 0.2_f64.sin(), 4.0]],
+            "triangles": [[0, 1, 2]]
+        });
+        let t2 = execute_entry(
+            &mut r,
+            "custom-thread",
+            &json!({"pitch": 2.5, "fdm_fit": "wide"}),
+        )
+        .unwrap();
+        assert_eq!(t2["param_prefix"], "t2");
+
+        // Opening Edit Thread with target on t2 hides major_diameter, nut_wall, spacing, fillets,
+        // and must NOT call selection.get (read-only dialog context).
+        r.calls.clear();
+        let upd_t2 = dialog_update_fields(
+            &mut r,
+            "edit-thread",
+            &json!({"target": [{"type": "face", "body": "NutBlock", "index": 6}]}),
+        )
+        .unwrap();
+        assert!(!r.called_commands().contains(&"selection.get"));
+        assert!(upd_t2["param_prefix"]["hint"].as_str().unwrap().contains("t1, t2"));
+        assert_eq!(upd_t2["pitch"]["default"], 2.5);
+        assert_eq!(upd_t2["major_diameter"]["visible"], false);
+        assert_eq!(upd_t2["nut_wall_thickness"]["visible"], false);
+        assert_eq!(upd_t2["pair_spacing"]["visible"], false);
+        assert_eq!(upd_t2["crest_fillet"]["visible"], false);
+        assert_eq!(upd_t2["radial_clearance"]["visible"], true);
+        assert_eq!(upd_t2["radial_clearance"]["default"], 0.32);
+
+        // Switching param_prefix to "t1" pre-fills t1 Bolt+Nut fields and shows major_diameter/nut_wall/pair_spacing.
+        let upd_t1 = dialog_update_fields(&mut r, "edit-thread", &json!({"param_prefix": "t1"})).unwrap();
+        assert_eq!(upd_t1["major_diameter"]["visible"], true);
+        assert_eq!(upd_t1["nut_wall_thickness"]["visible"], true);
+        assert_eq!(upd_t1["pair_spacing"]["visible"], true);
+        assert_eq!(upd_t1["left_hand"]["default"], "right");
+        assert_eq!(upd_t1["end_chamfer"]["default"], "regular");
+        assert!(upd_t1["chamfer_mm"].get("default").is_none());
+
+        // Partial prefix while user is typing disables geometry smoothly without erroring.
+        let upd_typing = dialog_update_fields(&mut r, "edit-thread", &json!({"param_prefix": "t9"})).unwrap();
+        assert_eq!(upd_typing["pitch"]["enabled"], false);
+        assert!(upd_typing["param_prefix"]["hint"].as_str().unwrap().contains("t1, t2"));
+
+        // Submitting pre-filled t1 defaults + changing ONLY radial_clearance preserves preset label cleanly!
+        let mut submit_t1 = serde_json::Map::new();
+        submit_t1.insert("param_prefix".into(), json!("t1"));
+        for (k, v) in upd_t1.as_object().unwrap() {
+            if v.get("visible").and_then(Value::as_bool) != Some(false)
+                && let Some(def) = v.get("default")
+            {
+                submit_t1.insert(k.clone(), def.clone());
+            }
+        }
+        submit_t1.insert("radial_clearance".into(), json!(0.25));
+        r.calls.clear();
+        let edited = execute_entry(&mut r, "edit-thread", &Value::Object(submit_t1)).unwrap();
+        assert_eq!(edited["radial_clearance"], 0.25);
+        assert!(edited["folder_name"].as_str().unwrap().starts_with("Garden Hose"));
+        assert!(!edited["folder_name"].as_str().unwrap().contains("(Ø"));
+        let chg_call = r
+            .calls
+            .iter()
+            .find(|(c, a)| c == "parameters.change" && a.get("changes").is_some())
+            .unwrap();
+        let chg_map = chg_call.1["changes"].as_object().unwrap();
+        assert!(chg_map.contains_key("t1_radial_clr"));
+        assert!(!chg_map.contains_key("t1_pitch"));
+        assert!(!chg_map.contains_key("t1_chamfer"));
+    }
+
+    #[test]
+    fn user_storage_saves_printer_defaults_and_skips_preview() {
+        let mut r = FakeRunner::empty_selection();
+        let hidden = dialog_update_fields(&mut r, "preset-thread", &json!({"fdm_adjust": false})).unwrap();
+        assert_eq!(hidden["fdm_fit"]["visible"], false);
+        assert_eq!(hidden["fdm_nozzle_mm"]["visible"], false);
+
+        // Save printer defaults from preset-thread
+        execute_entry(
+            &mut r,
+            "preset-thread",
+            &json!({
+                "preset": "m10",
+                "fdm_adjust": true,
+                "fdm_fit": "wide",
+                "fdm_nozzle_mm": 0.6,
+                "fdm_layer_mm": 0.28,
+                "fdm_target": "printed"
+            }),
+        )
+        .unwrap();
+
+        let prefill_preset = dialog_update_fields(&mut r, "preset-thread", &json!({})).unwrap();
+        assert_eq!(prefill_preset["fdm_fit"]["default"], "wide");
+        assert_eq!(prefill_preset["fdm_nozzle_mm"]["default"], 0.6);
+        assert_eq!(prefill_preset["fdm_layer_mm"]["default"], 0.28);
+        assert_eq!(prefill_preset["fdm_target"]["default"], "printed");
+
+        // custom-thread shares nozzle/layer/fit but keeps its own mating target until saved
+        let prefill_custom = dialog_update_fields(&mut r, "custom-thread", &json!({})).unwrap();
+        assert_eq!(prefill_custom["fdm_fit"]["default"], "wide");
+        assert_eq!(prefill_custom["fdm_nozzle_mm"]["default"], 0.6);
+        assert!(prefill_custom["fdm_target"].get("default").is_none());
+
+        // Live preview runs and fdm_adjust=false runs must NOT overwrite saved printer defaults
+        r.preview = true;
+        execute_entry(
+            &mut r,
+            "custom-thread",
+            &json!({"pitch": 3.0, "fdm_adjust": true, "fdm_nozzle_mm": 0.8}),
+        )
+        .unwrap();
+        r.preview = false;
+        execute_entry(
+            &mut r,
+            "preset-thread",
+            &json!({"preset": "m10", "fdm_adjust": false, "fdm_nozzle_mm": 0.25}),
+        )
+        .unwrap();
+
+        let still_saved = dialog_update_fields(&mut r, "preset-thread", &json!({})).unwrap();
+        assert_eq!(still_saved["fdm_nozzle_mm"]["default"], 0.6);
+        assert_eq!(still_saved["fdm_layer_mm"]["default"], 0.28);
     }
 }

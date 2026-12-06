@@ -1,15 +1,17 @@
 {
   "id": "custom-threads",
   "name": "Custom Threads",
-  "version": "0.3.0",
-  "description": "Smooth B-rep custom threads for 3D printing with presets, clearances, multi-start leads & live parameters.",
-  "capabilities": ["commands@0.1"],
+  "version": "0.4.0",
+  "min_host_version": "0.57.0",
+  "description": "Smooth B-rep custom threads for 3D printing with presets, clearances, multi-start leads & live editing.",
+  "capabilities": ["commands@0.2", "dialog@0.1", "user-storage@0.1"],
   "runtime": {
     "module": "plugin.wasm",
     "entries": [
       {
         "name": "preset-thread",
         "effect": "edit",
+        "dialog_hook": true,
         "input_schema": {
           "type": "object",
           "x-solidcraft-icon": "assets/i-preset.svg",
@@ -65,6 +67,7 @@
               "title": "Clearance / Fit",
               "description": "Fit feel: Tight = snug, Regular = smooth spin, Wide = easy / draft.",
               "default": "regular",
+              "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true},
               "oneOf": [
                 {"const": "tight", "title": "Tight (0.12/0.06)"},
                 {"const": "regular", "title": "Regular (0.20/0.10)"},
@@ -72,13 +75,14 @@
                 {"const": "none", "title": "None (0.00)"}
               ]
             },
-            "fdm_layer_mm": {"type": "number", "title": "Layer Height (mm)", "description": "Slicer layer height (0.2 typical). Thicker layers add overhang room.", "default": 0.2},
-            "fdm_nozzle_mm": {"type": "number", "title": "Nozzle Width (mm)", "description": "Printer nozzle (0.4 typical). Keeps tooth tips at least 1 line wide.", "default": 0.4},
+            "fdm_layer_mm": {"type": "number", "title": "Layer Height (mm)", "description": "Slicer layer height (0.2 typical). Thicker layers add overhang room.", "default": 0.2, "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true}},
+            "fdm_nozzle_mm": {"type": "number", "title": "Nozzle Width (mm)", "description": "Printer nozzle (0.4 typical). Keeps tooth tips at least 1 line wide.", "default": 0.4, "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true}},
             "fdm_target": {
               "type": "string",
               "title": "Mating With",
               "description": "Metal: adds gap to single bolts or holes.\nPrinted: holes/nuts only.",
               "default": "metal",
+              "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true},
               "oneOf": [
                 {"const": "metal", "title": "Metal Hardware"},
                 {"const": "printed", "title": "3D-Printed Part"}
@@ -120,6 +124,7 @@
       {
         "name": "custom-thread",
         "effect": "edit",
+        "dialog_hook": true,
         "input_schema": {
           "type": "object",
           "x-solidcraft-icon": "assets/i-custom.svg",
@@ -134,6 +139,7 @@
               "title": "Clearance / Fit",
               "description": "Fit feel: Tight = snug, Regular = smooth spin, Wide = easy / draft.",
               "default": "regular",
+              "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true},
               "oneOf": [
                 {"const": "tight", "title": "Tight (0.12/0.06)"},
                 {"const": "regular", "title": "Regular (0.20/0.10)"},
@@ -141,13 +147,14 @@
                 {"const": "none", "title": "None (0.00)"}
               ]
             },
-            "fdm_layer_mm": {"type": "number", "title": "Layer Height (mm)", "description": "Slicer layer height (0.2 typical). Thicker layers add overhang room.", "default": 0.2},
-            "fdm_nozzle_mm": {"type": "number", "title": "Nozzle Width (mm)", "description": "Printer nozzle (0.4 typical). Keeps tooth tips at least 1 line wide.", "default": 0.4},
+            "fdm_layer_mm": {"type": "number", "title": "Layer Height (mm)", "description": "Slicer layer height (0.2 typical). Thicker layers add overhang room.", "default": 0.2, "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true}},
+            "fdm_nozzle_mm": {"type": "number", "title": "Nozzle Width (mm)", "description": "Printer nozzle (0.4 typical). Keeps tooth tips at least 1 line wide.", "default": 0.4, "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true}},
             "fdm_target": {
               "type": "string",
               "title": "Mating With",
               "description": "Printed: adds gap to holes/nuts only.\nMetal: adds gap to shafts too.",
               "default": "printed",
+              "x-solidcraft-visible-when": {"field": "fdm_adjust", "eq": true},
               "oneOf": [
                 {"const": "printed", "title": "3D-Printed Part"},
                 {"const": "metal", "title": "Metal Hardware"}
@@ -229,7 +236,7 @@
               ]
             },
             "opt_chamfer_mm": {"type": "number", "title": "Chamfer Size (mm)", "description": "Optional exact bevel width (mm). Blank uses End Chamfer above."},
-            "opt_nut_wall": {"type": "number", "title": "Nut Wall (mm)", "description": "Wall thickness around generated nut. Thicker resists cracking.", "default": 5.0},
+            "opt_nut_wall": {"type": "number", "title": "Nut Wall (mm)", "description": "Wall thickness around generated nut. Thicker resists cracking.", "default": 5.0, "x-solidcraft-visible-when": {"field": "opt_output", "in": ["auto", "pair", "nut"]}},
             "opt_output": {
               "type": "string",
               "title": "Output",
@@ -244,7 +251,7 @@
                 {"const": "internal", "title": "Internal (hole)"}
               ]
             },
-            "opt_pair_spacing": {"type": "number", "title": "Pair Spacing (mm)", "description": "Gap between generated Bolt & Nut (0 stacks them to check fit).", "default": 10.0},
+            "opt_pair_spacing": {"type": "number", "title": "Pair Spacing (mm)", "description": "Gap between generated Bolt & Nut (0 stacks them to check fit).", "default": 10.0, "x-solidcraft-visible-when": {"field": "opt_output", "in": ["auto", "pair"]}},
             "opt_param_prefix": {"type": "string", "title": "Parameter Prefix", "description": "Optional short tag (e.g. cap) for parameters; blank = t1, t2...", "default": ""},
             "tooth_crest_fillet": {"type": "number", "title": "Crest Fillet (mm)", "description": "Rounds tooth peaks for smooth feel. 0 = flat; >0 to tune in Edit.", "default": 0.0},
             "tooth_crest_flat": {"type": "number", "title": "Crest Flat (mm)", "description": "Flat width on tooth peaks. Keep >= nozzle (0.4) so tips print solid.", "default": 0.4},
@@ -257,6 +264,7 @@
       {
         "name": "edit-thread",
         "effect": "edit",
+        "dialog_hook": true,
         "input_schema": {
           "type": "object",
           "x-solidcraft-icon": "assets/i-edit.svg",
@@ -277,7 +285,7 @@
             "crest_fillet": {"type": "number", "title": "Crest Fillet (mm)", "description": "Peak corner rounding (only editable if created >0)."},
             "root_fillet": {"type": "number", "title": "Root Fillet (mm)", "description": "Valley corner rounding (only editable if created >0)."},
             "end_chamfer": {"type": "string", "title": "End Chamfer", "description": "Lead-in bevel on ends (Regular, Wide, or None).", "default": "keep", "oneOf": [{"const": "keep", "title": "Keep"}, {"const": "regular", "title": "Regular"}, {"const": "wide", "title": "Wide"}, {"const": "none", "title": "None"}]},
-            "chamfer_mm": {"type": "number", "title": "Chamfer Size (mm)", "description": "Exact lead-in bevel width (mm); overrides End Chamfer."},
+            "chamfer_mm": {"type": "number", "title": "Chamfer Size (mm)", "description": "Exact lead-in bevel width (mm); overrides End Chamfer.", "x-solidcraft-visible-when": {"field": "end_chamfer", "in": ["keep", "regular", "wide"]}},
             "nut_wall_thickness": {"type": "number", "title": "Nut Wall (mm)", "description": "Wall thickness around a standalone nut (mm)."},
             "pair_spacing": {"type": "number", "title": "Pair Spacing (mm)", "description": "Gap between standalone Bolt & Nut (0 = stacked together)."}
           }
@@ -285,8 +293,15 @@
         "slots": [{"kind": "menu", "name": "Edit Thread"}]
       }
     ],
+    "ribbon_groups": [
+      {
+        "label": "Threads",
+        "icon": "assets/i-preset.svg",
+        "entries": ["preset-thread", "custom-thread", "advanced-thread", "edit-thread"]
+      }
+    ],
     "commands": [
-      "selection.get", "document.inspect", "parameters.add", "parameters.change", "parameters.list",
+      "plugin.preview", "selection.get", "document.inspect", "parameters.add", "parameters.change", "parameters.list",
       "model.faces", "model.edges", "model.mesh", "inspect.measure",
       "sketch.create", "sketch.line", "sketch.arc.three_point", "sketch.fillet", "sketch.finish",
       "solid.cylinder", "solid.coil", "solid.offset_face", "solid.pattern.circular", "solid.revolve", "solid.chamfer",
